@@ -1,0 +1,39 @@
+# 每次 push 與 PR：跑單元測試、shellcheck、compose 檔驗證、版本鎖定檢查。
+# 第三方 action 用 commit SHA 鎖定（標籤可被改指，見 CVE-2026-33634 的 trivy-action）。
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Unit tests (report.py)
+        working-directory: report
+        run: python3 -m unittest -v report_test.py
+
+      - name: shellcheck
+        run: shellcheck --version && shellcheck -S warning -e SC1090 */*.sh
+
+      - name: compose config
+        run: docker compose -f server/compose.yaml --env-file sbom.env.example config -q
+
+      - name: check-pins rejects unpinned and compromised versions
+        run: |
+          # 範例檔的摘要值是 PIN_ME，必須被拒絕
+          if SBOM_ENV=sbom.env.example bash feeds/check-pins.sh; then echo "未鎖定卻通過" >&2; exit 1; fi
+          # 全部鎖定後應通過；換成 0.69.4 應被拒絕
+          sed 's/=PIN_ME/=sha256:'"$(printf 'a%.0s' {1..64})"'/' sbom.env.example > /tmp/pinned.env
+          SBOM_ENV=/tmp/pinned.env bash feeds/check-pins.sh
+          sed 's/0\.69\.3/0.69.4/g' /tmp/pinned.env > /tmp/bad.env
+          if SBOM_ENV=/tmp/bad.env bash feeds/check-pins.sh; then echo "惡意版本卻通過" >&2; exit 1; fi
