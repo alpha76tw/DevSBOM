@@ -1,0 +1,68 @@
+# 由 deploy-server.sh 以 --env-file sbom.env 啟動。內網限定：任何容器都不需要外網。
+name: sbom
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE}           # 映像 ID 由 deploy-server.sh 對照 images-*.lock 驗證
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: dtrack
+      POSTGRES_USER: dtrack
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes:
+      - ${SBOM_ROOT}/postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dtrack -d dtrack"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  apiserver:
+    image: ${DT_APISERVER_IMAGE}
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      DT_DATASOURCE_URL: jdbc:postgresql://postgres:5432/dtrack
+      DT_DATASOURCE_USERNAME: dtrack
+      DT_DATASOURCE_PASSWORD: "$${file::/run/secrets/db_password}"
+    secrets: [db_password]
+    volumes:
+      - ${SBOM_ROOT}/apiserver:/data          # 含加密金鑰，必須一起備份
+    ports:
+      - "127.0.0.1:9000:9000"                 # 健康檢查與指標，只給本機
+    deploy:
+      resources:
+        limits: { memory: 4g }
+
+  frontend:
+    image: ${DT_FRONTEND_IMAGE}
+    restart: unless-stopped
+    environment:
+      API_BASE_URL: https://${SBOM_FQDN}
+
+  # 離線漏洞比對。只讀本機漏洞庫，不下載。
+  trivy:
+    image: ${TRIVY_IMAGE}
+    restart: unless-stopped
+    # 權杖從 secret 檔讀，不放進環境變數或指令列設定檔
+    entrypoint: ["/bin/sh", "-c", "exec trivy server --listen 0.0.0.0:4954 --token-header Trivy-Token --token \"$$(cat /run/secrets/trivy_token)\" --skip-db-update --cache-dir /cache"]
+    secrets: [trivy_token]
+    volumes:
+      - ${SBOM_ROOT}/trivy-cache:/cache:ro
+
+  nginx:
+    image: ${NGINX_IMAGE}
+    restart: unless-stopped
+    depends_on: [apiserver, frontend]
+    ports:
+      - "${UI_PORT}:443"
+      - "${UPLOAD_PORT}:8443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${SBOM_ROOT}/pki:/pki:ro
+
+secrets:
+  db_password: { file: "${SBOM_ROOT}/secrets/db_password" }
+  trivy_token: { file: "${SBOM_ROOT}/secrets/trivy_token" }

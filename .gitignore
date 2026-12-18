@@ -1,0 +1,7 @@
+# 實際設定與機密：只提交 sbom.env.example
+sbom.env
+# 中繼主機產出、收集結果、執行檔
+feeds/bundle/
+collect/out/
+collect/syft
+__pycache__/

@@ -1,0 +1,5 @@
+# 主機  使用者（需免密碼 sudo）。對外服務排前面。
+web01   sbomops
+mail01  sbomops
+erp01   sbomops
+db01    sbomops

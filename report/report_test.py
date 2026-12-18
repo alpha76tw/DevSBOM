@@ -1,0 +1,104 @@
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import report
+
+
+def trivy_vuln(vid, pkg, sev, fix="9"):
+    return {"VulnerabilityID": vid, "PkgName": pkg, "InstalledVersion": "1", "Severity": sev, "FixedVersion": fix}
+
+
+class BuildFindingsTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        host = self.root / "web01"
+        host.mkdir()
+        (host / "web01.services.tsv").write_text(
+            "proto\tlisten\tprocess\texe\tpackage\ntcp\t0.0.0.0:443\tnginx\t/usr/sbin/nginx\tnginx-core\n")
+        (host / "web01.host.trivy.json").write_text(json.dumps({"Results": [
+            {"Vulnerabilities": [trivy_vuln("CVE-1", "zlib", "CRITICAL"), trivy_vuln("CVE-2", "nginx-core", "MEDIUM")]},
+            {"Vulnerabilities": [trivy_vuln("CVE-3", "log4j", "LOW"), trivy_vuln("CVE-3", "log4j", "LOW")]},
+            {"Vulnerabilities": None},
+        ]}))
+
+    def test_orders_kev_then_exposed_then_severity(self):
+        ids = [f["vuln"] for f in report.build_findings(self.root, {"CVE-3"})]
+        self.assertEqual(ids, ["CVE-3", "CVE-2", "CVE-1"])
+
+    def test_marks_listening_service(self):
+        exposed = {f["vuln"]: f["exposed"] for f in report.build_findings(self.root, set())}
+        self.assertEqual(exposed["CVE-2"], "0.0.0.0:443")
+        self.assertEqual(exposed["CVE-1"], "")
+
+    def test_deduplicates_same_host_package_vuln(self):
+        self.assertEqual(len(report.build_findings(self.root, set())), 3)
+
+    def test_csv_has_header_and_rows(self):
+        out = io.StringIO()
+        report.write_csv(report.build_findings(self.root, set()), out)
+        lines = out.getvalue().strip().splitlines()
+        self.assertEqual(lines[0], ",".join(report.CSV_COLUMNS))
+        self.assertEqual(len(lines), 4)
+
+    def test_trivy_only_when_no_osv_result(self):
+        sources = {f["source"] for f in report.build_findings(self.root, set())}
+        self.assertEqual(sources, {"trivy"})
+
+    def test_missing_kev_file_raises(self):
+        with self.assertRaises(FileNotFoundError):
+            report.load_kev_ids(self.root / "nope.json")
+
+
+def osv_vuln(vid, aliases=(), severity=None):
+    vuln = {"id": vid, "aliases": list(aliases)}
+    if severity:
+        vuln["database_specific"] = {"severity": severity}
+    return vuln
+
+
+class CrossCheckTest(unittest.TestCase):
+    """Trivy 與 OSV-Scanner 交叉比對：同主機上 ID 或別名相同，就算兩者都找到。"""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        host = self.root / "web01"
+        host.mkdir()
+        (host / "web01.host.trivy.json").write_text(json.dumps({"Results": [
+            {"Vulnerabilities": [trivy_vuln("CVE-1", "zlib", "CRITICAL"), trivy_vuln("CVE-2", "openssl", "HIGH")]}]}))
+        # osv-scanner 2.3.3 --format json 的實際結構（results → packages → vulnerabilities）
+        (host / "web01.host.osv.json").write_text(json.dumps({"results": [{"packages": [
+            {"package": {"name": "zlib1g", "version": "1", "ecosystem": "Debian"},
+             "vulnerabilities": [osv_vuln("DSA-1", ["CVE-1"])]},
+            {"package": {"name": "lodash", "version": "4.17.15", "ecosystem": "npm"},
+             "vulnerabilities": [osv_vuln("GHSA-x", ["CVE-9"], "HIGH")]},
+        ]}]}))
+        self.findings = {f["vuln"]: f for f in report.build_findings(self.root, {"CVE-9"})}
+
+    def test_alias_match_is_both(self):
+        self.assertEqual(self.findings["CVE-1"]["source"], "both")
+
+    def test_trivy_only(self):
+        self.assertEqual(self.findings["CVE-2"]["source"], "trivy")
+
+    def test_osv_only_row_added(self):
+        row = self.findings["GHSA-x"]
+        self.assertEqual((row["source"], row["package"], row["severity"]), ("osv", "lodash", "HIGH"))
+
+    def test_osv_only_kev_matched_by_alias_and_sorted_first(self):
+        self.assertEqual(self.findings["GHSA-x"]["kev"], "Y")
+        ordered = [f["vuln"] for f in report.build_findings(self.root, {"CVE-9"})]
+        self.assertEqual(ordered[0], "GHSA-x")
+
+    def test_osv_without_severity_is_unknown(self):
+        host = self.root / "web01"
+        (host / "web01.host.osv.json").write_text(json.dumps({"results": [{"packages": [
+            {"package": {"name": "a", "version": "1"}, "vulnerabilities": [osv_vuln("OSV-1")]}]}]}))
+        row = {f["vuln"]: f for f in report.build_findings(self.root, set())}["OSV-1"]
+        self.assertEqual(row["severity"], "UNKNOWN")
+
+
+if __name__ == "__main__":
+    unittest.main()
