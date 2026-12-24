@@ -15,7 +15,7 @@ v2.1 依國家資通安全研究院〈SBOM 開源工具使用說明〉（2026-03
 - 上傳：跳板機經 8443 埠上傳。8443 只接受內部 CA 簽發的用戶端憑證，而且只開放 `/api/v1/bom`。
 - 比對：Dependency-Track 用 Trivy 分析器比對，關閉內建的 NVD / GHSA / OSV 鏡像。Trivy 只讀本機漏洞庫。
 - 情資：中繼主機每日產生情資包（Trivy 漏洞庫 + OSV 漏洞庫 + KEV），單向搬入內網。每個包都附 SHA256，Trivy 版本必須一致。
-- 交叉比對：`scan-offline.sh` 同時跑 Trivy 和 OSV-Scanner。findings.csv 的 `source` 欄是 `trivy` 或 `osv` 時，表示只有一方找到，要人工確認。
+- 交叉比對：`scan-offline.sh` 同時跑 Trivy 和 OSV-Scanner。findings.csv 的 `source` 欄是 `trivy` 或 `osv` 時，表示只有一方找到，要人工確認。Ubuntu 核心與 GitHub Actions 不做 OSV 比對（工具限制，執行時會警告）。
 - 供應鏈防護：映像用摘要值拉取，內網用映像 ID 驗證；syft、osv-scanner 對照官方 SHA256；`check-pins.sh` 拒絕 Trivy 0.69.4–0.69.6（CVE-2026-33634）。
 - 備份：每日 `pg_dump` 加 apiserver 資料（含加密金鑰）、憑證、密碼，寫入 restic。RPO 24 小時。
 

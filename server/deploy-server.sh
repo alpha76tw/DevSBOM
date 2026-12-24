@@ -13,8 +13,9 @@ source "$SBOM_ENV"
 compose(){ docker compose -f "$HERE/compose.yaml" --env-file "$SBOM_ENV" "$@"; }
 
 # 1. 目錄與密碼（已存在就保留，避免換掉資料庫密碼）
-install -d -m 700 "$SBOM_ROOT/secrets" "$SBOM_ROOT/postgres"
-install -d -m 755 "$SBOM_ROOT/apiserver" "$SBOM_ROOT/trivy-cache"
+install -d -m 700 "$SBOM_ROOT/secrets"
+# postgres 要 755：容器以非 root 帳號進入；資料子目錄由映像自行設為 700
+install -d -m 755 "$SBOM_ROOT/postgres" "$SBOM_ROOT/apiserver" "$SBOM_ROOT/trivy-cache"
 chown 1000:1000 "$SBOM_ROOT/apiserver"          # apiserver 映像以 UID 1000 執行
 for s in db_password trivy_token restic_password; do
   f=$SBOM_ROOT/secrets/$s
@@ -50,7 +51,9 @@ cat <<EOF
 部署完成：https://$SBOM_FQDN（預設帳號 admin / admin，第一次登入必須改密碼）
 接著在網頁完成（只做一次，設定存在資料庫）：
   1. 管理 → 漏洞來源：關閉 NVD、GitHub Advisories、OSV 鏡像（內網無法下載）
-  2. 管理 → 分析器：啟用 Trivy，Base URL = http://trivy:4954，API Token = $SBOM_ROOT/secrets/trivy_token 內容
+  2. 管理 → Secrets：新增一筆，值 = $SBOM_ROOT/secrets/trivy_token 內容
+     管理 → 分析器：啟用 Trivy，API URL = http://trivy:4954，API Token 選剛才的 Secret，
+     並開啟「Scan OS」（預設關閉；不開就不會比對任何 OS 套件）
   3. 管理 → 存取管理 → 團隊：建立「sbom-uploader」，權限只給 BOM_UPLOAD、PROJECT_CREATION_UPLOAD，產生 API Key
   4. 簽發跳板機憑證：$HERE/pki.sh client jumphost01
 EOF
