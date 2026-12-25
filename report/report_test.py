@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import osv_sbom
 import report
 
 
@@ -98,6 +99,53 @@ class CrossCheckTest(unittest.TestCase):
             {"package": {"name": "a", "version": "1"}, "vulnerabilities": [osv_vuln("OSV-1")]}]}]}))
         row = {f["vuln"]: f for f in report.build_findings(self.root, set())}["OSV-1"]
         self.assertEqual(row["severity"], "UNKNOWN")
+
+    def test_upstream_cve_is_both(self):
+        host = self.root / "web01"
+        vuln = {"id": "UBUNTU-CVE-1", "aliases": None, "upstream": ["CVE-1"]}
+        (host / "web01.host.osv.json").write_text(json.dumps({"results": [{"packages": [
+            {"package": {"name": "zlib", "version": "1"}, "vulnerabilities": [vuln]}]}]}))
+        rows = {f["vuln"]: f for f in report.build_findings(self.root, set())}
+        self.assertEqual(rows["CVE-1"]["source"], "both")
+        self.assertNotIn("UBUNTU-CVE-1", rows)
+
+    def test_osv_source_package_exposed_via_binary_package(self):
+        host = self.root / "web01"
+        (host / "web01.services.tsv").write_text(
+            "proto\tlisten\tprocess\texe\tpackage\ntcp\t0.0.0.0:22\tsshd\t/usr/sbin/sshd\topenssh-server\n")
+        (host / "web01.host.cdx.json").write_text(json.dumps({"components": [
+            {"name": "openssh-server", "purl": "pkg:deb/debian/openssh-server@1?upstream=openssh"}]}))
+        (host / "web01.host.osv.json").write_text(json.dumps({"results": [{"packages": [
+            {"package": {"name": "openssh", "version": "1"}, "vulnerabilities": [osv_vuln("DSA-9")]}]}]}))
+        rows = {f["vuln"]: f for f in report.build_findings(self.root, set())}
+        self.assertEqual(rows["DSA-9"]["exposed"], "0.0.0.0:22")
+
+
+class SourcePurlTest(unittest.TestCase):
+    def test_deb_uses_upstream_name(self):
+        self.assertEqual(osv_sbom.source_purl("pkg:deb/debian/zlib1g@1%3A1.2?upstream=zlib&distro=debian-12"),
+                         ("zlib", "pkg:deb/debian/zlib@1%3A1.2?upstream=zlib&distro=debian-12"))
+
+    def test_upstream_version_wins(self):
+        self.assertEqual(osv_sbom.source_purl("pkg:deb/debian/gcc-12-base@12.2-14?upstream=gcc%4012.1")[1],
+                         "pkg:deb/debian/gcc@12.1?upstream=gcc%4012.1")
+
+    def test_other_ecosystems_unchanged(self):
+        for purl in ("pkg:npm/%40a/b@1", "pkg:rpm/rhel/zlib@1?upstream=zlib-1.src.rpm", "pkg:deb/debian/zlib@1", ""):
+            self.assertEqual(osv_sbom.source_purl(purl), (None, purl))
+
+    def test_convert_drops_unsupported(self):
+        bom = {"components": [{"purl": "pkg:github/actions/checkout@v4"},
+                              {"purl": "pkg:deb/ubuntu/linux-libc-dev@6.8?upstream=linux"},
+                              {"purl": "pkg:npm/a@1"}, {"name": "x"}]}
+        self.assertEqual(osv_sbom.convert(bom), 2)
+        self.assertEqual(bom["components"], [{"purl": "pkg:npm/a@1"}])
+
+    def test_convert_merges_binaries_of_same_source(self):
+        bom = {"components": [{"purl": "pkg:deb/debian/libssl3@3?arch=amd64&upstream=openssl"},
+                              {"purl": "pkg:deb/debian/openssl@3?arch=amd64"}]}
+        osv_sbom.convert(bom)
+        self.assertEqual(len(bom["components"]), 1)
 
 
 if __name__ == "__main__":

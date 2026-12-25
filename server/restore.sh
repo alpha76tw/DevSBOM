@@ -9,6 +9,7 @@ SBOM_ENV=${SBOM_ENV:-$HERE/../sbom.env}
 source "$SBOM_ENV"
 export RESTIC_REPOSITORY RESTIC_PASSWORD_FILE
 SNAP=${1:-latest}
+READY_TIMEOUT_SEC=600
 compose(){ docker compose -f "$HERE/compose.yaml" --env-file "$SBOM_ENV" "$@"; }
 
 [ -s "$RESTIC_PASSWORD_FILE" ] || { echo "ERR 找不到 restic 密碼檔 $RESTIC_PASSWORD_FILE（從離線保管處取回）" >&2; exit 1; }
@@ -29,6 +30,10 @@ done
 
 compose up -d postgres
 until compose exec -T postgres pg_isready -U dtrack -d dtrack >/dev/null 2>&1; do sleep 2; done
+# 本機資料庫若以前建立過，密碼和備份不同，改成備份的密碼（密碼走 stdin，不出現在 ps）
+printf "ALTER USER dtrack PASSWORD '%s';\n" "$(cat "$SBOM_ROOT/secrets/db_password")" \
+  | compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -U dtrack -d dtrack
 compose exec -T postgres pg_restore -U dtrack -d dtrack --clean --if-exists --no-owner < "$dump"
-compose up -d
+compose up -d --wait --wait-timeout "$READY_TIMEOUT_SEC" \
+  || { echo "ERR 服務未就緒，查看：docker compose logs apiserver" >&2; exit 1; }
 echo "還原完成。把內網 DNS 的 $SBOM_FQDN 指到本機，跳板機就會改送到這裡。"

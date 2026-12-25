@@ -12,6 +12,8 @@ import json
 import sys
 from pathlib import Path
 
+from osv_sbom import source_purl
+
 SEVERITY_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
 CSV_COLUMNS = ["kev", "exposed", "severity", "source", "host", "package", "version", "vuln", "fix", "sbom", "path"]
 NO_VALUE = {"", "-"}
@@ -46,8 +48,20 @@ def load_osv_findings(host_dir):
     return found
 
 
+def load_source_binaries(host_dir):
+    """回傳 {原始碼套件名: {二進位套件名}}。OSV 結果是原始碼套件名，服務對照是二進位套件名。"""
+    binaries = {}
+    for sbom in host_dir.glob("*.cdx.json"):
+        for component in json.loads(sbom.read_text(encoding="utf-8")).get("components") or []:
+            source, _ = source_purl(component.get("purl") or "")
+            if source:
+                binaries.setdefault(source, set()).add(component["name"])
+    return binaries
+
+
 def osv_ids(vuln):
-    return {vuln["id"], *vuln.get("aliases", [])}
+    """Debian / Ubuntu 的記錄把 CVE 放在 upstream，其他生態系放在 aliases。"""
+    return {vuln["id"], *(vuln.get("aliases") or []), *(vuln.get("upstream") or [])}
 
 
 def build_findings(scan_root, kev_ids):
@@ -62,7 +76,7 @@ def build_findings(scan_root, kev_ids):
 
 def build_host_findings(host_dir, kev_ids):
     host, services = host_dir.name, load_listening_services(host_dir)
-    osv = load_osv_findings(host_dir)
+    osv, binaries = load_osv_findings(host_dir), load_source_binaries(host_dir)
     osv_id_sets = [osv_ids(vuln) for _, _, vuln in osv]
     seen, rows = set(), []
 
@@ -96,10 +110,11 @@ def build_host_findings(host_dir, kev_ids):
         if ids & trivy_ids or key in seen:
             continue
         seen.add(key)
+        listening = set().union(*(services.get(n, ()) for n in {pkg["name"], *binaries.get(pkg["name"], ())}))
         severity = (vuln.get("database_specific") or {}).get("severity", "UNKNOWN").upper()
         rows.append({
             "kev": "Y" if ids & kev_ids else "",
-            "exposed": " ".join(sorted(services.get(pkg["name"], ()))),
+            "exposed": " ".join(sorted(listening)),
             "severity": severity if severity in SEVERITY_RANK else "UNKNOWN",
             "source": "osv",
             "host": host,

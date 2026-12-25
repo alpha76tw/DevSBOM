@@ -46,8 +46,9 @@ services:
   trivy:
     image: ${TRIVY_IMAGE}
     restart: unless-stopped
+    # 掛載唯讀，掃描快取放記憶體（預設的 fs 快取要寫入 /cache/fanal，會啟動失敗）
     # 權杖從 secret 檔讀，不放進環境變數或指令列設定檔
-    entrypoint: ["/bin/sh", "-c", "exec trivy server --listen 0.0.0.0:4954 --token-header Trivy-Token --token \"$$(cat /run/secrets/trivy_token)\" --skip-db-update --cache-dir /cache"]
+    entrypoint: ["/bin/sh", "-c", "exec trivy server --listen 0.0.0.0:4954 --token-header Trivy-Token --token \"$$(cat /run/secrets/trivy_token)\" --skip-db-update --cache-backend memory --cache-dir /cache"]
     secrets: [trivy_token]
     volumes:
       - ${SBOM_ROOT}/trivy-cache:/cache:ro

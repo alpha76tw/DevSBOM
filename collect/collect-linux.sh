@@ -43,7 +43,14 @@ if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
 fi
 
 # 5. 在線服務對照：哪個元件真的在對外提供服務
-owner(){ local p; p=$( (dpkg -S "$1" 2>/dev/null || rpm -qf "$1" 2>/dev/null) | head -1 | cut -d: -f1); echo "${p:--}"; }
+# rpm 查無套件時把訊息印到 stdout，所以要看結束碼；--qf 只取套件名，才能和 SBOM 對上
+owner(){
+  local p
+  [ "$1" != - ] || { echo -; return; }
+  p=$(dpkg -S "$1" 2>/dev/null | head -1 | cut -d: -f1) || true
+  [ -n "$p" ] || p=$(rpm -qf --qf '%{NAME}\n' "$1" 2>/dev/null) || p=
+  p=${p%%$'\n'*}; echo "${p:--}"
+}
 {
   printf 'proto\tlisten\tprocess\texe\tpackage\n'
   { ss -Hltnup 2>/dev/null || echo "WARN 沒有 ss 指令，略過服務對照" >&2; } | while read -r proto _ _ _ local _ proc; do
